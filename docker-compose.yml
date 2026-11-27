@@ -1,0 +1,163 @@
+name: video-platform
+
+# Control plane  : video-api (auth, metadata, orchestration)  -> never touches video bytes
+# Data plane     : browser -> nginx /storage -> S3 (presigned PUTs), nginx /hls -> S3 (cached GETs)
+# Background work: transcoder (FFmpeg -> HLS), scale with `--scale transcoder=N`
+
+x-s3-env: &s3-env
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-demoAccessKey}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-demoSecretKey-change-me-1234567890}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-video}
+      POSTGRES_USER: ${POSTGRES_USER:-video}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-video-demo-password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # S3-compatible object store. The MinIO images are no longer published on Docker Hub /
+  # quay.io, so SeaweedFS' S3 gateway is used. Application code only speaks the S3 API.
+  s3:
+    image: chrislusf/seaweedfs:4.09
+    entrypoint: ["/bin/sh", "/infra/entrypoint.sh"]
+    environment:
+      <<: *s3-env
+    volumes:
+      - s3data:/data
+      - ./infra/seaweedfs/entrypoint.sh:/infra/entrypoint.sh:ro
+    ports:
+      # Debug UI (filer browser: http://localhost:9001/buckets/). Loopback only.
+      - "127.0.0.1:${S3_CONSOLE_PORT:-9001}:8888"
+    healthcheck:
+      # 403 (no credentials) still proves the S3 gateway is serving.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status && wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -qE 'HTTP/1.[01] (200|403)'"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+      start_period: 5s
+    restart: unless-stopped
+
+  # One-shot init container: creates the private `raw` and `hls` buckets (S3 API only).
+  s3-init:
+    image: amazon/aws-cli:latest
+    entrypoint: ["/bin/sh", "/infra/init.sh"]
+    environment:
+      <<: *s3-env
+      S3_ENDPOINT: http://s3:8333
+      S3_REGION: ${S3_REGION:-us-east-1}
+      RAW_BUCKET: ${S3_RAW_BUCKET:-raw}
+      HLS_BUCKET: ${S3_HLS_BUCKET:-hls}
+    volumes:
+      - ./infra/s3-init/init.sh:/infra/init.sh:ro
+    depends_on:
+      s3:
+        condition: service_healthy
+    restart: "no"
+
+  # Control plane. Never carries video bytes (memory limit is deliberately small to prove it).
+  video-api:
+    build: ./video-api
+    mem_limit: 768m
+    environment:
+      <<: *s3-env
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-video}
+      DB_USER: ${POSTGRES_USER:-video}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-video-demo-password}
+      # internal endpoint for control calls; presigned URLs are signed for the browser-facing origin
+      S3_ENDPOINT: http://s3:8333
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:${NGINX_PORT:-8080}}
+      S3_PUBLIC_PATH_PREFIX: /storage
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_RAW_BUCKET: ${S3_RAW_BUCKET:-raw}
+      S3_HLS_BUCKET: ${S3_HLS_BUCKET:-hls}
+      JWT_SECRET: ${JWT_SECRET:-change-me-change-me-change-me-change-me-0123456789}
+      HLS_SIGNING_SECRET: ${HLS_SIGNING_SECRET:-change-me-hls-signing-secret}
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-admin}
+      DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-user}
+      RAW_RETENTION: ${RAW_RETENTION:-P7D}
+      UPLOAD_ABANDON_AFTER: ${UPLOAD_ABANDON_AFTER:-PT24H}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Data-plane worker: FFmpeg -> fMP4 HLS. No container_name / published ports, so it scales:
+  #   docker compose up -d --scale transcoder=3
+  # Replicas coordinate through `SELECT ... FOR UPDATE SKIP LOCKED` on transcode_job.
+  transcoder:
+    build: ./transcoder
+    environment:
+      <<: *s3-env
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-video}
+      DB_USER: ${POSTGRES_USER:-video}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-video-demo-password}
+      S3_ENDPOINT: http://s3:8333
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_RAW_BUCKET: ${S3_RAW_BUCKET:-raw}
+      S3_HLS_BUCKET: ${S3_HLS_BUCKET:-hls}
+      # parallel FFmpeg jobs per container; 0 = CPU cores / 2
+      TRANSCODER_CONCURRENCY: ${TRANSCODER_CONCURRENCY:-0}
+      # a RUNNING job whose heartbeat is older than this is re-claimed (crash recovery)
+      TRANSCODER_LEASE: ${TRANSCODER_LEASE:-PT45S}
+    stop_grace_period: 45s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
+      video-api:                 # owns the Flyway migrations
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Static Angular build, served by its own small nginx. Reached only through the edge nginx.
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+
+  # Edge: the ONLY service published to the host (plus the loopback-only storage debug UI).
+  nginx:
+    build: ./nginx
+    ports:
+      - "${NGINX_PORT:-8080}:80"
+    environment:
+      S3_HOST: s3:8333
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-demoAccessKey}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-demoSecretKey-change-me-1234567890}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      RAW_BUCKET: ${S3_RAW_BUCKET:-raw}
+      HLS_BUCKET: ${S3_HLS_BUCKET:-hls}
+      HLS_SIGNING_SECRET: ${HLS_SIGNING_SECRET:-change-me-hls-signing-secret}
+      HLS_CACHE_MAX_SIZE: ${HLS_CACHE_MAX_SIZE:-2g}
+      # only these variables are substituted into the config template ($nginx_vars stay intact)
+      NGINX_ENVSUBST_FILTER: "^(S3_HOST|RAW_BUCKET|HLS_BUCKET|HLS_SIGNING_SECRET|HLS_CACHE_MAX_SIZE)$$"
+    volumes:
+      - hlscache:/var/cache/nginx/hls
+    # nginx resolves its upstream addresses at startup, so `restart: true` makes Compose restart it
+    # whenever one of these dependencies is recreated (e.g. after `docker compose up -d --build`).
+    depends_on:
+      video-api:
+        condition: service_healthy
+        restart: true
+      frontend:
+        condition: service_healthy
+        restart: true
+      s3:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  s3data:
+  hlscache:

@@ -1,0 +1,57 @@
+server:
+  port: 8081
+  shutdown: graceful
+
+spring:
+  application:
+    name: transcoder
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/video}
+    username: ${DB_USER:video}
+    password: ${DB_PASSWORD:video-demo-password}
+    hikari:
+      maximum-pool-size: 8
+  lifecycle:
+    timeout-per-shutdown-phase: 40s
+  task:
+    scheduling:
+      pool:
+        size: 2   # one thread for polling, one for heartbeats
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+transcoder:
+  # unique per container (docker sets HOSTNAME to the container id)
+  worker-id: ${HOSTNAME:local}-${random.int[1000,9999]}
+  # parallel FFmpeg jobs per container; 0 = CPU cores / 2 (min 1)
+  concurrency: ${TRANSCODER_CONCURRENCY:0}
+  poll-interval: PT2S
+  max-attempts: 3
+  retry-backoff: PT15S          # attempt 1 fails -> wait 15s, attempt 2 fails -> wait 60s (x4 each time)
+  # A RUNNING job whose heartbeat is older than this is considered abandoned (worker died) and is re-claimed.
+  lease: ${TRANSCODER_LEASE:PT45S}
+  heartbeat-interval: PT5S
+  work-dir: ${TRANSCODER_WORK_DIR:/tmp/transcode}
+  output-version: v1
+  ffmpeg:
+    ffmpeg-path: ${FFMPEG_PATH:ffmpeg}
+    ffprobe-path: ${FFPROBE_PATH:ffprobe}
+    preset: ${FFMPEG_PRESET:veryfast}
+    segment-seconds: 6
+    audio-kbps: 128
+  ladder:
+    - { name: 360p,  height: 360,  video-kbps: 800 }
+    - { name: 720p,  height: 720,  video-kbps: 2800 }
+    - { name: 1080p, height: 1080, video-kbps: 5000 }
+  s3:
+    endpoint: ${S3_ENDPOINT:http://localhost:8333}   # empty => real AWS S3
+    region: ${S3_REGION:us-east-1}
+    access-key: ${S3_ACCESS_KEY:demoAccessKey}
+    secret-key: ${S3_SECRET_KEY:demoSecretKey-change-me-1234567890}
+    path-style: ${S3_PATH_STYLE:true}
+    raw-bucket: ${S3_RAW_BUCKET:raw}
+    hls-bucket: ${S3_HLS_BUCKET:hls}

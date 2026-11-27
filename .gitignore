@@ -1,0 +1,11 @@
+# local test data / secrets
+sample/
+.env
+# build output
+target/
+node_modules/
+dist/
+.angular/
+*.iml
+.idea/
+.vscode/
