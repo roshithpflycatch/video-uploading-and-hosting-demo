@@ -8,6 +8,9 @@ upstream frontend  { server frontend:80;     keepalive 8; }
 # Shared secret with video-api (HLS_SIGNING_SECRET); injected via env, never hard-coded.
 map $uri $hls_secret { default "${HLS_SIGNING_SECRET}"; }
 
+# Keep the scheme a TLS terminator in front of us reports (https); otherwise it is our own (http).
+map $http_x_forwarded_proto $fwd_proto { default $http_x_forwarded_proto; "" $scheme; }
+
 # njs: SigV4 headers for upstream requests to the private hls bucket.
 js_import s3 from /etc/nginx/njs/s3_sign.js;
 js_set $s3_date         s3.amzDate;

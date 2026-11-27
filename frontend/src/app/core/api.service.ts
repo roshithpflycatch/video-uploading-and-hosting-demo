@@ -2,13 +2,17 @@ import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http'
 import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
-  ApiError, InitiateUploadResponse, Page, PartUrlsResponse, PlaybackResponse, ResumeResponse, Video,
+  ApiError, InitiateUploadResponse, NetworkInfo, Page, PartUrlsResponse, PlaybackResponse, ResumeResponse, Video,
 } from './models';
 
 /** Thin typed wrapper over the video-api control-plane endpoints. */
 @Injectable({ providedIn: 'root' })
 export class ApiService {
   private readonly http = inject(HttpClient);
+
+  networkInfo(): Promise<NetworkInfo> {
+    return firstValueFrom(this.http.get<NetworkInfo>('/api/info'));
+  }
 
   listVideos(page = 0, size = 24): Promise<Page<Video>> {
     const params = new HttpParams().set('page', page).set('size', size);

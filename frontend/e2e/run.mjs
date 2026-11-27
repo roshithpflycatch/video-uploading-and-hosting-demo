@@ -387,6 +387,37 @@ async function scenarioExpiredUrl(browser) {
 }
 
 // ---------------------------------------------------------------------------------------------
+async function scenarioNetwork(browser) {
+  console.log('\n(h) "open on other devices" footer');
+  const page = await (await browser.createBrowserContext()).newPage();
+  await page.goto(`${BASE}/login`, { waitUntil: 'networkidle0' });
+  await waitFor(() => page.$(tid('network-info')), { what: 'network footer', timeout: 10000 });
+  const onLogin = await page.$eval(tid('network-info'), (e) => e.textContent.replace(/\s+/g, ' ').trim());
+  check('(h) footer is visible on the LOGIN page (before signing in)', /other devices/i.test(onLogin), onLogin.slice(0, 90));
+
+  const urls = await page.$$eval(tid('network-url'), (as) => as.map((a) => a.textContent.trim()));
+  const info = await (await fetch(`${BASE}/api/info`)).json();
+  check('(h) every network URL listed is a real LAN address with this port', urls.length > 0 &&
+    urls.every((u) => /^https?:\/\/(\d{1,3}\.){3}\d{1,3}(:\d+)?$/.test(u) && !/127\.|169\.254\./.test(u)), JSON.stringify(urls));
+  check('(h) the footer matches GET /api/info', JSON.stringify(urls) === JSON.stringify(info.networkUrls), `source=${info.source}`);
+  check('(h) the API reports the address this browser used', info.currentUrl === BASE, `currentUrl=${info.currentUrl}`);
+
+  // the copy button must work on plain http://<lan-ip> too (navigator.clipboard needs a secure context)
+  await page.click(tid('network-copy'));
+  let label = '';
+  await waitFor(async () => {
+    label = await page.$eval(tid('network-copy'), (e) => e.textContent.trim());
+    return /copied/i.test(label);
+  }, { timeout: 3000, what: 'Copy button feedback' }).catch(() => {});
+  check('(h) Copy works (clipboard API or the legacy fallback)', /copied/i.test(label), `button="${label}"`);
+
+  await login(page, 'user', 'user');
+  await waitFor(() => page.$(tid('network-info')), { what: 'footer after login' });
+  check('(h) footer is also shown after signing in', !!(await page.$(tid('network-info'))));
+  await page.screenshot({ path: path.join(SHOTS, '9-network-footer.png'), fullPage: false });
+  await page.close();
+}
+
 const ALL = {
   login: scenarioLogin,
   offline: scenarioOffline, // also covers (d)
@@ -394,10 +425,11 @@ const ALL = {
   refresh: scenarioRefresh,
   visibility: scenarioVisibility,
   expired: scenarioExpiredUrl,
+  network: scenarioNetwork,
 };
 
 const wanted = process.argv.slice(2);
-const order = wanted.length ? wanted : ['login', 'offline', 'player', 'refresh', 'visibility', 'expired'];
+const order = wanted.length ? wanted : ['login', 'network', 'offline', 'player', 'refresh', 'visibility', 'expired'];
 const browser = await puppeteer.launch({
   executablePath: CHROME,
   headless: true,

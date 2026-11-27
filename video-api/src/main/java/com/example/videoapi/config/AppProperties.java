@@ -20,7 +20,8 @@ public record AppProperties(
         @Valid @NotNull Playback playback,
         @Valid @NotNull Security security,
         @Valid @NotNull Cleanup cleanup,
-        @Valid @NotNull Events events) {
+        @Valid @NotNull Events events,
+        @Valid @NotNull Network network) {
 
     public record Storage(@NotBlank String type, @Valid @NotNull S3 s3) {}
 
@@ -62,4 +63,10 @@ public record AppProperties(
     public record Cleanup(boolean enabled, @NotNull Duration interval, @NotNull Duration abandonAfter, @NotNull Duration rawRetention) {}
 
     public record Events(@NotNull Duration pollInterval, @NotNull Duration heartbeatInterval) {}
+
+    /**
+     * @param hostIps     optional comma-separated LAN addresses of the machine running Docker (env HOST_IPS); wins over the file
+     * @param hostIpsFile written at start-up by the host-info sidecar (it runs on the host network and can see them)
+     */
+    public record Network(String hostIps, String hostIpsFile) {}
 }

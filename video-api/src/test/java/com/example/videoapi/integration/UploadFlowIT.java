@@ -259,21 +259,31 @@ class UploadFlowIT extends IntegrationTestBase {
 
     /**
      * Browsers send an Origin header on POST/PUT/DELETE even for same-origin calls (curl does not). Behind nginx the
-     * API must accept the public origin, otherwise login at http://localhost:8080 answers "Invalid CORS request".
+     * API tells "same origin" from "cross origin" using the forwarded host, so this plays nginx's part: it sends
+     * X-Forwarded-Host / X-Forwarded-Proto exactly as nginx/snippets/api_proxy.conf does.
      */
     @Test
     @Order(7)
-    void browserRequestsCarryingTheSameOriginHeaderAreAccepted() {
+    void browserOriginsAreJudgedByTheForwardedHostSoAnyAddressTheUserTypedWorks() {
+        // localhost, a Wi-Fi address and a domain: each is "same origin" as long as nginx forwarded that host
+        for (String origin : List.of("http://localhost:8080", "http://192.168.0.15:8080", "https://video.example.com")) {
+            URI uri = URI.create(origin);
+            String host = uri.getPort() > 0 ? uri.getHost() + ":" + uri.getPort() : uri.getHost();
+            assertThat(loginWith(origin, host, uri.getScheme()).getStatusCode().value()).as(origin).isEqualTo(200);
+        }
+        // a page on ANOTHER site calling this API is still cross-origin and stays blocked
+        assertThat(loginWith("http://evil.example", "localhost:8080", "http").getStatusCode().value()).isEqualTo(403);
+        // and if the proxy did not forward the host, a browser origin could not be recognised as same-origin
+        assertThat(loginWith("http://localhost:8080", null, null).getStatusCode().value()).isEqualTo(403);
+    }
+
+    private ResponseEntity<String> loginWith(String origin, String forwardedHost, String forwardedProto) {
         HttpHeaders h = new HttpHeaders();
         h.setContentType(MediaType.APPLICATION_JSON);
-        h.set(HttpHeaders.ORIGIN, "http://localhost:8080"); // = app.public-base-url
-        ResponseEntity<Map<String, Object>> ok = rest.exchange("/api/auth/login", HttpMethod.POST,
-                new HttpEntity<>(Map.of("username", "user", "password", "user"), h), MAP);
-        assertThat(ok.getStatusCode().value()).isEqualTo(200);
-
-        h.set(HttpHeaders.ORIGIN, "http://evil.example");
-        ResponseEntity<String> foreign = rest.exchange("/api/auth/login", HttpMethod.POST,
+        h.set(HttpHeaders.ORIGIN, origin);
+        if (forwardedHost != null) h.set("X-Forwarded-Host", forwardedHost);
+        if (forwardedProto != null) h.set("X-Forwarded-Proto", forwardedProto);
+        return rest.exchange("/api/auth/login", HttpMethod.POST,
                 new HttpEntity<>(Map.of("username", "user", "password", "user"), h), String.class);
-        assertThat(foreign.getStatusCode().value()).isEqualTo(403); // foreign origins stay blocked
     }
 }

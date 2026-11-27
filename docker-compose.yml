@@ -74,7 +74,11 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-video-demo-password}
       # internal endpoint for control calls; presigned URLs are signed for the browser-facing origin
       S3_ENDPOINT: http://s3:8333
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:${NGINX_PORT:-8080}}
+      # `auto` (default): presigned URLs are signed for whatever address the browser used - localhost, a LAN IP, a
+      # domain. Set a fixed origin only if a proxy in front of nginx hides the original host.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-auto}
+      # LAN addresses shown in the UI. Normally empty: the host-info sidecar detects them.
+      HOST_IPS: ${HOST_IPS:-}
       S3_PUBLIC_PATH_PREFIX: /storage
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_RAW_BUCKET: ${S3_RAW_BUCKET:-raw}
@@ -85,6 +89,8 @@ services:
       DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-user}
       RAW_RETENTION: ${RAW_RETENTION:-P7D}
       UPLOAD_ABANDON_AFTER: ${UPLOAD_ABANDON_AFTER:-PT24H}
+    volumes:
+      - hostinfo:/hostinfo:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -119,6 +125,27 @@ services:
       video-api:                 # owns the Flyway migrations
         condition: service_healthy
     restart: unless-stopped
+
+  # One-shot helper: lists this computer's LAN addresses (e.g. 192.168.1.20) so the UI can show "open it from your
+  # phone at http://192.168.1.20:8080". Containers cannot see them; a container on the HOST network can. Linux
+  # Docker engines only - on Docker Desktop it finds nothing useful: set HOST_IPS in .env instead.
+  # It never fails the stack: the command always exits 0.
+  host-info:
+    image: nginx:1.28-alpine      # already pulled for the edge; busybox provides `ip`
+    network_mode: host
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        ip -4 -o addr show scope global 2>/dev/null \
+          | awk '{ split($$4, a, "/"); print $$2, a[1] }' \
+          | grep -Ev '^(docker|br-|veth|virbr|lxcbr|cni|flannel|cali|kube)' \
+          | grep -Ev ' 192\.168\.65\.' \
+          | awk '{ print $$2 }' > /hostinfo/ips.txt || true
+        echo "LAN addresses of this host: $$(tr '\n' ' ' < /hostinfo/ips.txt)"
+        exit 0
+    volumes:
+      - hostinfo:/hostinfo
+    restart: "no"
 
   # Static Angular build, served by its own small nginx. Reached only through the edge nginx.
   frontend:
@@ -160,4 +187,5 @@ services:
 volumes:
   pgdata:
   s3data:
+  hostinfo:
   hlscache:

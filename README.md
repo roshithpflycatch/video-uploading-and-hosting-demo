@@ -16,6 +16,9 @@ docker compose up --build        # then open http://localhost:8080   (admin/admi
 
 > The first build downloads Maven/npm dependencies and FFmpeg – allow a few minutes. See
 > [Troubleshooting](#troubleshooting) if Docker Hub reports a pull-rate limit.
+>
+> **Other devices on your Wi-Fi** (phone, another laptop) can use it too – no configuration needed. The app shows the
+> addresses in a bar at the bottom of every page. See [Using it from other devices](#using-it-from-other-devices-on-your-wi-fi).
 
 ---
 
@@ -23,6 +26,7 @@ docker compose up --build        # then open http://localhost:8080   (admin/admi
 
 1. [Architecture](#architecture)
 2. [Ports, users, layout](#ports-users-layout)
+   · [Other devices on your Wi-Fi](#using-it-from-other-devices-on-your-wi-fi)
 3. [How it works](#how-it-works)
 4. [Try it](#try-it)
 5. [Testing resume (offline / refresh)](#testing-resume-offline--refresh)
@@ -130,7 +134,7 @@ sequenceDiagram
 
 | What | Where | Notes |
 |---|---|---|
-| **App (everything)** | http://localhost:8080 | The only port the browser needs: UI, `/api`, `/storage`, `/hls` |
+| **App (everything)** | http://localhost:8080 | The only port the browser needs: UI, `/api`, `/storage`, `/hls`. Bound to `0.0.0.0`, so it is also reachable from your LAN |
 | Storage debug UI | http://localhost:9001/buckets/ | SeaweedFS filer browser, bound to `127.0.0.1` only. Stand-in for the "MinIO console 9001" |
 | PostgreSQL / S3 / API / transcoder | *(not published)* | Reachable only inside the Compose network |
 
@@ -151,8 +155,36 @@ docker-compose.yml   .env.example
 ```
 
 Compose services: `postgres`, `s3` (+ one-shot `s3-init` that creates the buckets), `video-api`, `transcoder`
-(scalable), `frontend` (static Angular build in its own tiny nginx), `nginx` (edge). Startup order is enforced with
+(scalable), `frontend` (static Angular build in its own tiny nginx), `nginx` (edge), and a one-shot `host-info` helper
+that lists the computer's LAN addresses for the UI. Startup order is enforced with
 health checks and `depends_on: condition: service_healthy` / `service_completed_successfully`.
+
+---
+
+## Using it from other devices on your Wi-Fi
+
+Port 8080 is published on all interfaces (`0.0.0.0`), so any device on the same network can open
+`http://<this-computer's-LAN-IP>:8080` – and everything works from there, including uploads, resume and playback.
+
+**The app shows you the address**: a bar at the bottom of every page (login page included) lists the URLs other devices
+should use, each with a **Copy** button, e.g. `http://192.168.0.15:8080`.
+
+How that works, and why no configuration is needed:
+* The API runs inside a container and cannot see the host's LAN IPs. A tiny one-shot container, `host-info`, runs on the
+  **host network**, reads the host's addresses (ignoring Docker's own bridges) and writes them to a shared volume;
+  `video-api` serves them on the public endpoint `GET /api/info`. This is **Linux-only**; on Docker Desktop
+  (macOS/Windows) it cannot see your real LAN address, so set it yourself: `HOST_IPS=192.168.1.20` in `.env`.
+* Presigned upload URLs are signed for **whichever address the browser used** (`PUBLIC_BASE_URL=auto`, the default; the
+  API reads nginx's `X-Forwarded-Host`). Visiting via `localhost`, `192.168.x.x` or a hostname all just work. (A
+  `localhost`-signed URL would make a phone upload to *itself*.)
+* HLS playback URLs are path-only (`/hls/<token>/…`), so they follow the address automatically as well.
+
+If another device cannot connect:
+* **Same network?** Guest Wi-Fi networks and some routers ("AP/client isolation") block device-to-device traffic.
+* **Firewall:** allow the port on this computer, e.g. `sudo ufw allow 8080/tcp` (Ubuntu) – check with `ss -ltn | grep 8080`.
+* **The IP changed** (DHCP)? Run `docker compose up -d` again so `host-info` re-detects it.
+* Plain HTTP on a LAN address is fine for this demo; browsers only restrict a few APIs (e.g. clipboard) to HTTPS, and the
+  app has fallbacks for them.
 
 ---
 
@@ -166,7 +198,9 @@ for more with `POST /parts/urls` and gets fresh ones on `403`.
 ### Why presigned URLs work through nginx
 SigV4 signs the `Host` header and the request path. Therefore:
 * nginx forwards `Host` **unchanged** (`proxy_set_header Host $http_host`), and `video-api` presigns with a **separate
-  S3 presigner** configured with the browser-facing origin (`PUBLIC_BASE_URL`, default `http://localhost:8080`).
+  S3 presigner** configured with the browser-facing origin. By default (`PUBLIC_BASE_URL=auto`) that is the origin of the
+  current request (from `X-Forwarded-Host`/`-Proto`), with one cached presigner per origin; a fixed
+  `PUBLIC_BASE_URL=https://video.example.com` is only needed if a proxy in front hides the original host.
 * The browser calls `/storage/raw/...` but the S3 server must see `/raw/...`. SigV4 signs the path the S3 server
   *receives*, so the `/storage` prefix is **inserted after signing** and stripped by nginx (`rewrite`). Signing with
   the prefix included would produce a signature over a path nginx never forwards.
@@ -282,13 +316,15 @@ header of the script):
 scripts/make-sample-video.sh -d 60 --size-mb 150 -o sample/e2e-a.mp4   # also e2e-b.mp4 (same), e2e-g.mp4 (-d 20 --size-mb 25)
 cd frontend/e2e && npm install && node run.mjs
 ```
-Result of the last run (29/29 checks): after going offline mid-upload the UI showed *paused (offline)*, sent no PUTs while
+Result of the full runs (29/29 on `localhost`; then the 35-check version against `http://192.168.0.15:8080`, a Wi-Fi address,
+34/35 – the one miss was a timing race in the new Copy-button check, since fixed and re-run 5/5): after going offline mid-upload the UI showed *paused (offline)*, sent no PUTs while
 offline, resumed by itself on `online`, and **every part that had completed (1–4) was PUT exactly once**; the four parts that
 were in flight were aborted and re-sent (19 PUTs for 15 parts, `/upload/complete` called once). After a refresh the
 server reported 4 uploaded / 11 missing and the browser sent exactly those 11 – none outside the missing set. A forced 403
 on one part triggered `POST /parts/urls {"partNumbers":[2]}` and the retry succeeded. Also covered: SSE status
 (`UPLOADED → PROCESSING 0…83 % → READY` without reload), the player (plays, Auto/360p/720p/1080p selector, switching changes
-the level that is actually playing, buffer length updates) and per-owner visibility. Screenshots land in
+the level that is actually playing, buffer length updates), per-owner visibility, and the network-address bar (shown on the
+login page and after signing in, matches `/api/info`, Copy works on plain HTTP). Screenshots land in
 `sample/screenshots/`.
 
 ---
@@ -350,7 +386,7 @@ scripts/test.sh transcoder   # one module
 
 | Module | Unit tests (`*Test`) | Testcontainers integration tests (`*IT`) |
 |---|---|---|
-| `video-api` (55 unit) | upload orchestration (part maths, idempotent complete, resume reconciliation, ownership), playback TTL, cleanup rules (24 h abandon, 7-day raw delete, FAILED never), HLS token vs an independently computed vector, presigned-URL shape (no SDK checksum params, `/storage` prefix after signing) | `UploadFlowIT` (7): init → presigned PUTs straight to a real, authenticating S3 server → resume → complete → **exactly one `transcode_job` in the same transaction**; forged/swapped signatures rejected by S3; abort; ownership; error JSON shape; browser-style `Origin` header accepted / foreign origin blocked |
+| `video-api` (67 unit) | upload orchestration (part maths, idempotent complete, resume reconciliation, ownership), playback TTL, cleanup rules (24 h abandon, 7-day raw delete, FAILED never), HLS token vs an independently computed vector, presigned-URL shape (no SDK checksum params, `/storage` prefix after signing) | `UploadFlowIT` (7): init → presigned PUTs straight to a real, authenticating S3 server → resume → complete → **exactly one `transcode_job` in the same transaction**; forged/swapped signatures rejected by S3; abort; ownership; error JSON shape; browser `Origin` judged by the forwarded host (localhost, LAN IP and domain accepted; other sites blocked) |
 | `transcoder` (26 unit) | ladder planning (skip renditions above source, portrait, even dims), FFmpeg command (fixed GOP, 6 s fMP4, audio/no audio), ffprobe + master playlist + progress parsing | `DbJobQueueIT` (12): **two workers drain 200 jobs with zero overlap**, rows locked by another transaction are *skipped, not waited for*, lease expiry re-claim, attempt cap, backoff 15 s/60 s → FAILED, stale worker cannot heartbeat/complete, release |
 
 The transcoder integration test applies **video-api's Flyway migrations** (single source of truth for the schema).
@@ -400,9 +436,10 @@ deliberately does not see the part PUTs themselves.)
 * **`/storage` prefix added after signing** – see *Why presigned URLs work through nginx*.
 * **`frontend` is its own container** (static build in a small nginx) behind the edge nginx, so "only nginx is exposed"
   holds and the edge config stays independent of the SPA.
-* **The public origin is always an allowed CORS origin.** Browsers send `Origin` on same-origin POST/PUT/DELETE; behind a
+* **Same-origin is judged by the forwarded host.** Browsers send `Origin` on same-origin POST/PUT/DELETE; behind a
   proxy Spring must know the real host:port or it answers `Invalid CORS request`. nginx therefore forwards
-  `X-Forwarded-Host`, and `video-api` additionally always allows `PUBLIC_BASE_URL` (extras via `CORS_ALLOWED_ORIGINS`).
+  `X-Forwarded-Host` (and keeps an upstream `X-Forwarded-Proto`); a fixed `PUBLIC_BASE_URL` is additionally allowed, and
+  `CORS_ALLOWED_ORIGINS` adds extras (e.g. `ng serve` on :4200).
   (This was found by the real-browser suite – `curl` sends no `Origin` and could not see it.)
 * **SSE client uses `fetch`**, not `EventSource`, because `EventSource` cannot send the `Authorization` header.
 * **Not verified here:** Safari's native HLS, Windows/macOS Docker hosts, real AWS S3, and what the player does when the
@@ -416,8 +453,11 @@ deliberately does not see the part PUTs themselves.)
 
 * **`toomanyrequests` / `429` from Docker Hub while building.** Anonymous pulls are rate-limited per IP. A full build
   pulls ~9 base images; wait for the window to reset or `docker login`.
-* **`SignatureDoesNotMatch` / `403` on part uploads.** The URL was signed for `PUBLIC_BASE_URL`. If you open the app via
-  another host or port (LAN IP, different `NGINX_PORT`), set `PUBLIC_BASE_URL` to exactly that origin.
-* **Port 8080 is taken.** Set `NGINX_PORT=8081` in `.env` (`PUBLIC_BASE_URL` follows automatically).
+* **`SignatureDoesNotMatch` / `403` on part uploads.** The URL's host must equal the address in the browser. That is
+  automatic with the default `PUBLIC_BASE_URL=auto`; if you pinned `PUBLIC_BASE_URL` in `.env`, it must match exactly
+  how you open the app – or remove it.
+* **The "Open on other devices" bar says the address was not detected.** You are probably not on a Linux Docker engine;
+  set `HOST_IPS=<your LAN IP>` in `.env`. See [Using it from other devices](#using-it-from-other-devices-on-your-wi-fi).
+* **Port 8080 is taken.** Set `NGINX_PORT=8081` in `.env`.
 * **Reset everything:** `docker compose down -v` (removes the database and stored media).
 * **Logs:** `docker compose logs -f transcoder` shows claims, FFmpeg progress and retries.

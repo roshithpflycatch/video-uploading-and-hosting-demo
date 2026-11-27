@@ -26,6 +26,7 @@ public final class TestProps {
                 new AppProperties.Security("0123456789012345678901234567890123456789", Duration.ofHours(8), "",
                         List.of()),
                 new AppProperties.Cleanup(true, Duration.ofMinutes(1), Duration.ofHours(24), Duration.ofDays(7)),
-                new AppProperties.Events(Duration.ofSeconds(1), Duration.ofSeconds(15)));
+                new AppProperties.Events(Duration.ofSeconds(1), Duration.ofSeconds(15)),
+                new AppProperties.Network("", "/nonexistent/ips.txt"));
     }
 }

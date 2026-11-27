@@ -81,3 +81,6 @@ export interface ApiError {
   message: string;
   details?: Record<string, unknown>;
 }
+
+/** GET /api/info (public): where other devices on the same network can open the app. */
+export interface NetworkInfo { currentUrl: string; networkUrls: string[]; source: 'env' | 'detected' | 'none'; }

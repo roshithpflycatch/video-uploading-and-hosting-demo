@@ -67,7 +67,7 @@ public class SecurityConfig {
                         // SSE endpoints re-enter the filter chain on async dispatch; authentication was
                         // already enforced on the initial request.
                         .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
-                        .requestMatchers("/api/auth/login", "/actuator/health", "/actuator/health/**").permitAll()
+                        .requestMatchers("/api/auth/login", "/api/info", "/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/api/**").authenticated()
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(o -> o
@@ -146,7 +146,7 @@ public class SecurityConfig {
             Arrays.stream(configured.split(",")).map(String::trim).filter(s -> !s.isEmpty()).forEach(origins::add);
         }
         String base = props.publicBaseUrl();
-        if (base != null && !base.isBlank()) {
+        if (base != null && !base.isBlank() && !base.equalsIgnoreCase("auto")) {
             origins.add(base.endsWith("/") ? base.substring(0, base.length() - 1) : base);
         }
         return List.copyOf(origins);

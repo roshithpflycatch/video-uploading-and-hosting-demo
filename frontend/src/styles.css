@@ -102,3 +102,12 @@ input:focus-visible, select:focus-visible, .btn:focus-visible { outline: 2px sol
 .login-card { max-width: 380px; margin: 8vh auto 0; }
 strong + .chip { margin-left: .6rem; }
 strong + .muted { margin-left: .3rem; }
+
+/* "Open on other devices" bar (network-info component): sticks to the bottom of the viewport while content scrolls */
+.netinfo { position: sticky; bottom: 0; z-index: 5; background: var(--surface); border-top: 1px solid var(--border);
+  padding: .5rem 1.25rem; box-shadow: 0 -4px 14px rgba(20, 30, 60, .07); font-size: .9rem; }
+.netinfo-row, .netinfo > .small { max-width: 1120px; margin-left: auto; margin-right: auto; }
+.netinfo-row { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem 1rem; }
+.netinfo > .small { margin-top: .15rem; }
+.netinfo-item { display: inline-flex; align-items: center; gap: .35rem; background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 999px; padding: .05rem .3rem .05rem .75rem; }

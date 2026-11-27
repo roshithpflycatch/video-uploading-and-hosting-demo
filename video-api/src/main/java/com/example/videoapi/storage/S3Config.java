@@ -41,12 +41,16 @@ public class S3Config {
     }
 
     /**
-     * SEPARATE presigning client, configured with the BROWSER-facing endpoint so that the signed
-     * Host header is the one the browser will actually send (nginx forwards Host unchanged).
+     * SEPARATE presigning client(s), configured with the BROWSER-facing endpoint so that the signed Host header is
+     * the one the browser will actually send (nginx forwards Host unchanged). A factory, because in "auto" mode the
+     * endpoint is the address of whoever is calling, i.e. there can be several.
      */
-    @Bean(destroyMethod = "close")
-    public S3Presigner s3Presigner(AppProperties props) {
-        AppProperties.S3 s3 = props.storage().s3();
+    @Bean
+    public PresignerFactory presignerFactory(AppProperties props) {
+        return endpoint -> presigner(props.storage().s3(), endpoint);
+    }
+
+    public static S3Presigner presigner(AppProperties.S3 s3, String endpointOrNull) {
         S3Presigner.Builder b = S3Presigner.builder()
                 .region(Region.of(s3.region()))
                 .credentialsProvider(credentials(s3))
@@ -54,8 +58,8 @@ public class S3Config {
                         .pathStyleAccessEnabled(s3.pathStyle())
                         .checksumValidationEnabled(false)
                         .build());
-        if (hasText(s3.publicEndpoint())) {
-            b.endpointOverride(URI.create(s3.publicEndpoint()));
+        if (hasText(endpointOrNull)) {
+            b.endpointOverride(URI.create(endpointOrNull));
         }
         return b.build();
     }

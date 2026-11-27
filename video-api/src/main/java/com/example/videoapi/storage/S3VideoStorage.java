@@ -1,9 +1,13 @@
 package com.example.videoapi.storage;
 
 import com.example.videoapi.config.AppProperties;
+import jakarta.annotation.PreDestroy;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,17 +43,43 @@ public class S3VideoStorage implements VideoStorage {
 
     private static final Logger log = LoggerFactory.getLogger(S3VideoStorage.class);
 
-    private final S3Client s3;
-    private final S3Presigner presigner;
-    private final String publicEndpoint;
-    private final String publicPathPrefix;
+    private static final int MAX_CACHED_PRESIGNERS = 32;
 
-    public S3VideoStorage(S3Client s3, S3Presigner presigner, AppProperties props) {
+    private final S3Client s3;
+    private final PresignerFactory presigners;
+    private final PublicOriginProvider origins;
+    private final String publicEndpoint;
+    private final boolean autoEndpoint;
+    private final String publicPathPrefix;
+    private final S3Presigner fixedPresigner;
+    /** auto mode only: one presigner per browser-facing origin (small LRU). */
+    private final Map<String, S3Presigner> presignerByOrigin = Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, S3Presigner> eldest) {
+                    return size() > MAX_CACHED_PRESIGNERS; // evicted presigners are simply garbage-collected
+                }
+            });
+
+    public S3VideoStorage(S3Client s3, PresignerFactory presigners, PublicOriginProvider origins, AppProperties props) {
         this.s3 = s3;
-        this.presigner = presigner;
+        this.presigners = presigners;
+        this.origins = origins;
         AppProperties.S3 cfg = props.storage().s3();
-        this.publicEndpoint = trimTrailingSlash(blankToEmpty(cfg.publicEndpoint()));
+        String endpoint = trimTrailingSlash(blankToEmpty(cfg.publicEndpoint()));
+        this.autoEndpoint = endpoint.equalsIgnoreCase("auto");
+        this.publicEndpoint = autoEndpoint ? "" : endpoint;
         this.publicPathPrefix = normalizePrefix(blankToEmpty(cfg.publicPathPrefix()));
+        this.fixedPresigner = autoEndpoint ? null : presigners.create(publicEndpoint.isEmpty() ? null : publicEndpoint);
+    }
+
+    @PreDestroy
+    void close() {
+        if (fixedPresigner != null) fixedPresigner.close();
+        synchronized (presignerByOrigin) {
+            presignerByOrigin.values().forEach(S3Presigner::close);
+            presignerByOrigin.clear();
+        }
     }
 
     @Override
@@ -70,11 +100,18 @@ public class S3VideoStorage implements VideoStorage {
         try {
             UploadPartRequest request = UploadPartRequest.builder()
                     .bucket(bucket).key(key).uploadId(uploadId).partNumber(partNumber).build();
+            String origin = publicEndpoint;
+            S3Presigner presigner = fixedPresigner;
+            if (autoEndpoint) {
+                origin = origins.currentOrigin().orElseThrow(() -> new StorageException(
+                        "Cannot determine the browser-facing address of this request; set PUBLIC_BASE_URL explicitly"));
+                presigner = presignerByOrigin.computeIfAbsent(origin, o -> presigners.create(o));
+            }
             PresignedUploadPartRequest presigned = presigner.presignUploadPart(UploadPartPresignRequest.builder()
                     .signatureDuration(ttl)
                     .uploadPartRequest(request)
                     .build());
-            return new PresignedPart(partNumber, withPublicPrefix(presigned.url().toExternalForm()));
+            return new PresignedPart(partNumber, withPublicPrefix(presigned.url().toExternalForm(), origin));
         } catch (SdkException e) {
             throw new StorageException("Presign failed for part " + partNumber, e);
         }
@@ -85,11 +122,11 @@ public class S3VideoStorage implements VideoStorage {
      * proxying. SigV4 signs the path that the S3 server RECEIVES, so the prefix must be inserted
      * only after signing; otherwise the signature would cover a path nginx never forwards.
      */
-    String withPublicPrefix(String signedUrl) {
-        if (publicPathPrefix.isEmpty() || publicEndpoint.isEmpty() || !signedUrl.startsWith(publicEndpoint)) {
+    String withPublicPrefix(String signedUrl, String origin) {
+        if (publicPathPrefix.isEmpty() || origin.isEmpty() || !signedUrl.startsWith(origin)) {
             return signedUrl;
         }
-        return publicEndpoint + publicPathPrefix + signedUrl.substring(publicEndpoint.length());
+        return origin + publicPathPrefix + signedUrl.substring(origin.length());
     }
 
     @Override

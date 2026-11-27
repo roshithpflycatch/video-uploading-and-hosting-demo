@@ -3,10 +3,11 @@ import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { AuthService } from './core/auth.service';
 import { UploadService } from './core/upload.service';
 import { formatBytes } from './core/format';
+import { NetworkInfoComponent } from './features/network/network-info';
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, NetworkInfoComponent],
   template: `
     @if (auth.isAuthenticated()) {
       <header class="topbar">
@@ -31,6 +32,7 @@ import { formatBytes } from './core/format';
       </header>
     }
     <main class="page"><router-outlet /></main>
+    <app-network-info />
   `,
 })
 export class App {
